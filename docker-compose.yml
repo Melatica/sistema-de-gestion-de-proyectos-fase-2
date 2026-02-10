@@ -1,0 +1,210 @@
+# ==================================
+# DOCKER COMPOSE - ARQUITECTURA DE MICROSERVICIOS
+# ==================================
+# Orquestación completa de la aplicación con servicios independientes
+# Incluye: Frontend, Backend, Servicios, Base de datos, Monitoreo
+
+version: '3.9'
+
+# ========== SERVICIOS ==========
+services:
+
+  # ----------------------------------
+  # FRONTEND - Aplicación React
+  # ----------------------------------
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: gestión-proyectos-frontend
+    ports:
+      - "3000:80"
+    environment:
+      - NODE_ENV=production
+    networks:
+      - app-network
+    depends_on:
+      - backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=frontend"
+      - "version=2.0.0"
+
+  # ----------------------------------
+  # BACKEND - Servidor Supabase Edge Functions (Deno + Hono)
+  # ----------------------------------
+  # Nota: Este servicio usa Supabase alojado, por lo que no necesita contenedor local
+  # En producción real, se desplegaría en Supabase Cloud
+  
+  # ----------------------------------
+  # REDIS - Sistema de mensajería Pub/Sub
+  # ----------------------------------
+  # Para notificaciones en tiempo real entre microservicios
+  redis:
+    image: redis:7-alpine
+    container_name: gestión-proyectos-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    networks:
+      - app-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=cache"
+      - "service=redis"
+
+  # ----------------------------------
+  # NGINX LOAD BALANCER
+  # ----------------------------------
+  # Balanceador de carga para distribuir tráfico entre réplicas
+  nginx-lb:
+    image: nginx:alpine
+    container_name: gestión-proyectos-lb
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx-lb.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - app-network
+    depends_on:
+      - frontend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=load-balancer"
+
+  # ----------------------------------
+  # MONITORING - Prometheus
+  # ----------------------------------
+  # Sistema de monitoreo y métricas
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: gestión-proyectos-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    networks:
+      - app-network
+    restart: unless-stopped
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=monitoring"
+
+  # ----------------------------------
+  # GRAFANA - Visualización de métricas
+  # ----------------------------------
+  grafana:
+    image: grafana/grafana:latest
+    container_name: gestión-proyectos-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    networks:
+      - app-network
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=monitoring"
+
+  # ----------------------------------
+  # NODE EXPORTER - Métricas del sistema
+  # ----------------------------------
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: gestión-proyectos-node-exporter
+    ports:
+      - "9100:9100"
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    networks:
+      - app-network
+    restart: unless-stopped
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=monitoring"
+
+  # ----------------------------------
+  # CADVISOR - Monitoreo de contenedores
+  # ----------------------------------
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: gestión-proyectos-cadvisor
+    ports:
+      - "8080:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks:
+      - app-network
+    restart: unless-stopped
+    privileged: true
+    labels:
+      - "app=gestión-proyectos"
+      - "tier=monitoring"
+
+# ========== REDES ==========
+networks:
+  app-network:
+    driver: bridge
+    name: gestión-proyectos-network
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# ========== VOLÚMENES ==========
+volumes:
+  redis-data:
+    driver: local
+    name: gestión-proyectos-redis-data
+  
+  prometheus-data:
+    driver: local
+    name: gestión-proyectos-prometheus-data
+  
+  grafana-data:
+    driver: local
+    name: gestión-proyectos-grafana-data
